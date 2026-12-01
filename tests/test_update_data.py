@@ -273,6 +273,46 @@ class ReleaseTagTests(unittest.TestCase):
             }])
             self.assertEqual(data["lts"], "5.15.217")
 
+    def test_empty_monthly_branch_is_skipped(self) -> None:
+        """月初的占位分支还没有 Makefile 时只跳过该月，不应让同步任务失败。"""
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "5.15.json"
+            path.write_text(json.dumps({
+                "android_version": "android13",
+                "kernel_version": "5.15",
+                "entries": [{"date": "2025-07", "kernel": "5.15.180"}],
+                "lts": "5.15.200",
+            }), encoding="utf-8")
+            with (
+                patch.object(update_data, "json_path", return_value=str(path)),
+                patch.object(update_data, "fetch_latest_release_tags", return_value={
+                    "2025-07": ("android13-5.15-2025-07_r5", "abc123")
+                }),
+                patch.object(update_data, "fetch_monthly_branches", return_value={"2025-09"}),
+                patch.object(update_data, "fetch_makefile", return_value=None),
+                patch.object(update_data, "fetch_tag_makefile", return_value=makefile(185, 15)),
+                patch.object(update_data, "fetch_lts", return_value=makefile(201, 15)),
+                patch.object(update_data.time, "sleep"),
+            ):
+                update_data.update_target("android13", "5.15", "2025-07", "2025-09", "")
+            data = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual([entry["date"] for entry in data["entries"]], ["2025-07"])
+
+
+class GitFallbackTests(unittest.TestCase):
+    def test_missing_makefile_returns_none_instead_of_failing(self) -> None:
+        def fake_run(command, **kwargs):
+            if "clone" in command:
+                return subprocess.CompletedProcess(command, 0, "", "")
+            return subprocess.CompletedProcess(
+                command, 128, "", "fatal: path 'Makefile' does not exist in 'HEAD'"
+            )
+
+        with patch.object(gki_fetch.subprocess, "run", side_effect=fake_run):
+            self.assertIsNone(
+                gki_fetch.fetch_git_makefile("refs/heads/android13-5.15-2026-12")
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

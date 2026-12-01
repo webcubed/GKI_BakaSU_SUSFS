@@ -91,26 +91,42 @@ def try_fetch(url: str, attempts: int = 3) -> str | None:
     raise FetchError(f"failed to fetch {url}: {last_error}")
 
 
-def fetch_git_makefile(ref: str) -> str:
-    """Read one Makefile through Git when Gitiles and the mirror are unavailable."""
+def fetch_git_makefile(ref: str) -> str | None:
+    """Read one Makefile through Git when Gitiles and the mirror are unavailable.
+
+    Uses a shallow partial clone so only the objects needed for Makefile are
+    downloaded. Returns None when the ref exists but has no Makefile, which is
+    the case for the empty placeholder branches Google creates at the start of
+    a month, before that month's first release.
+    """
+    name = ref
+    for prefix in ("refs/heads/", "refs/tags/"):
+        if name.startswith(prefix):
+            name = name[len(prefix):]
+            break
+
     last_error: BaseException | None = None
     for attempt in range(1, 4):
         try:
             with tempfile.TemporaryDirectory(prefix="gki-makefile-") as directory:
+                # 必须使用 partial clone，否则 tree:0 过滤后的临时仓库读不到 tree
                 subprocess.run(
-                    ["git", "init", "-q", directory],
-                    check=True, capture_output=True, text=True, timeout=30,
-                )
-                subprocess.run(
-                    ["git", "-C", directory, "fetch", "--quiet", "--depth=1",
-                     "--filter=tree:0", "--no-tags", GIT_URL, ref],
-                    check=True, capture_output=True, text=True, timeout=120,
+                    ["git", "clone", "--quiet", "--filter=tree:0", "--no-checkout",
+                     "--depth=1", "--single-branch", "--branch", name,
+                     GIT_URL, directory],
+                    check=True, capture_output=True, text=True, timeout=180,
                 )
                 result = subprocess.run(
-                    ["git", "-C", directory, "show", "FETCH_HEAD:Makefile"],
-                    check=True, capture_output=True, text=True, timeout=120,
+                    ["git", "-C", directory, "show", "HEAD:Makefile"],
+                    capture_output=True, text=True, timeout=180,
                 )
-                return result.stdout
+                if result.returncode == 0:
+                    return result.stdout
+                if "does not exist in" in result.stderr:
+                    return None
+                raise subprocess.CalledProcessError(
+                    result.returncode, result.args, result.stdout, result.stderr
+                )
         except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
             last_error = error
             if attempt < 3:

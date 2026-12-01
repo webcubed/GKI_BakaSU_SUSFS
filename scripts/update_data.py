@@ -62,7 +62,11 @@ def update_target(android_ver: str, kernel_ver: str,
                     continue
                 text = fetch_makefile(android_ver, kernel_ver, date, dep_cutoff)
                 if text is None:
-                    raise RuntimeError(f"monthly branch has no Makefile: {android_ver}-{kernel_ver}-{date}")
+                    # 月初新建的月度分支可能还是空占位提交，等首个 release 再收录
+                    if current is not None:
+                        raise RuntimeError(f"monthly branch has no Makefile: {android_ver}-{kernel_ver}-{date}")
+                    print(f"  {android_ver}-{kernel_ver}-{date}: branch has no Makefile yet, skip")
+                    continue
             else:
                 text = fetch_tag_makefile(*release)
             ver = parse_version(text)
