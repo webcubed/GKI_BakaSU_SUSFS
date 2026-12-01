@@ -33,9 +33,14 @@ class ReleaseTagTests(unittest.TestCase):
             data, str(path), "android17", "6.18"
         )
         matrix = prepare_matrix.build_matrix(validated, deduplicate_sublevels=True)
-        self.assertEqual(
-            [item["sub_level"] for item in matrix], ["20", "21", "32", "33"]
-        )
+        # 期望值由数据推导，避免每次自动更新 LTS 子版本后测试失效
+        expected: list[str] = []
+        for entry in data["entries"]:
+            sublevel = entry["kernel"].rsplit(".", 1)[1]
+            if sublevel not in expected:
+                expected.append(sublevel)
+        expected.append(data["lts"].rsplit(".", 1)[1])
+        self.assertEqual([item["sub_level"] for item in matrix], expected)
 
     def test_latest_revision_is_numeric_and_scoped_to_series(self) -> None:
         output = "\n".join(
