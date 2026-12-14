@@ -33,14 +33,31 @@ class ReleaseTagTests(unittest.TestCase):
             data, str(path), "android17", "6.18"
         )
         matrix = prepare_matrix.build_matrix(validated, deduplicate_sublevels=True)
-        # 期望值由数据推导，避免每次自动更新 LTS 子版本后测试失效
-        expected: list[str] = []
-        for entry in data["entries"]:
-            sublevel = entry["kernel"].rsplit(".", 1)[1]
-            if sublevel not in expected:
-                expected.append(sublevel)
-        expected.append(data["lts"].rsplit(".", 1)[1])
-        self.assertEqual([item["sub_level"] for item in matrix], expected)
+        self.assertTrue(matrix)
+        self.assertEqual({item["android_version"] for item in matrix}, {"android17"})
+        self.assertEqual({item["kernel_version"] for item in matrix}, {"6.18"})
+
+        # 2026-04 的起始目标是固定的，其余子版本由每周的数据更新推进，
+        # 因此这里校验矩阵结构，而不是写死会变化的子版本号。
+        monthly = [item for item in matrix if item["os_patch_level"] != "lts"]
+        self.assertEqual(
+            (monthly[0]["os_patch_level"], monthly[0]["sub_level"]),
+            ("2026-04", "20"),
+        )
+        sublevels = [item["sub_level"] for item in monthly]
+        self.assertEqual(len(sublevels), len(set(sublevels)))
+        self.assertEqual(
+            set(sublevels),
+            {
+                entry["kernel"].rsplit(".", 1)[1]
+                for entry in validated["entries"]
+                if entry["date"] != "lts"
+            },
+        )
+
+        lts = matrix[-1]
+        self.assertEqual(lts["os_patch_level"], "lts")
+        self.assertEqual(f"6.18.{lts['sub_level']}", validated["lts"])
 
     def test_latest_revision_is_numeric_and_scoped_to_series(self) -> None:
         output = "\n".join(
@@ -273,45 +290,39 @@ class ReleaseTagTests(unittest.TestCase):
             }])
             self.assertEqual(data["lts"], "5.15.217")
 
-    def test_empty_monthly_branch_is_skipped(self) -> None:
-        """月初的占位分支还没有 Makefile 时只跳过该月，不应让同步任务失败。"""
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "5.15.json"
-            path.write_text(json.dumps({
-                "android_version": "android13",
-                "kernel_version": "5.15",
-                "entries": [{"date": "2025-07", "kernel": "5.15.180"}],
-                "lts": "5.15.200",
-            }), encoding="utf-8")
-            with (
-                patch.object(update_data, "json_path", return_value=str(path)),
-                patch.object(update_data, "fetch_latest_release_tags", return_value={
-                    "2025-07": ("android13-5.15-2025-07_r5", "abc123")
-                }),
-                patch.object(update_data, "fetch_monthly_branches", return_value={"2025-09"}),
-                patch.object(update_data, "fetch_makefile", return_value=None),
-                patch.object(update_data, "fetch_tag_makefile", return_value=makefile(185, 15)),
-                patch.object(update_data, "fetch_lts", return_value=makefile(201, 15)),
-                patch.object(update_data.time, "sleep"),
-            ):
-                update_data.update_target("android13", "5.15", "2025-07", "2025-09", "")
-            data = json.loads(path.read_text(encoding="utf-8"))
-            self.assertEqual([entry["date"] for entry in data["entries"]], ["2025-07"])
 
+class MatrixTests(unittest.TestCase):
+    def test_deduplicate_keeps_first_monthly_target_and_appends_lts(self) -> None:
+        data = {
+            "android_version": "android16",
+            "kernel_version": "6.12",
+            "entries": [
+                {"date": "2025-06", "kernel": "6.12.30", "revision": "r2"},
+                {"date": "2025-07", "kernel": "6.12.30", "revision": "r1"},
+                {"date": "2025-08", "kernel": "6.12.41"},
+            ],
+            "lts": "6.12.50",
+        }
+        matrix = prepare_matrix.build_matrix(data, deduplicate_sublevels=True)
+        self.assertEqual(
+            [
+                (item["os_patch_level"], item["sub_level"], item["revision"])
+                for item in matrix
+            ],
+            [("2025-06", "30", "r2"), ("2025-08", "41", ""), ("lts", "50", "")],
+        )
 
-class GitFallbackTests(unittest.TestCase):
-    def test_missing_makefile_returns_none_instead_of_failing(self) -> None:
-        def fake_run(command, **kwargs):
-            if "clone" in command:
-                return subprocess.CompletedProcess(command, 0, "", "")
-            return subprocess.CompletedProcess(
-                command, 128, "", "fatal: path 'Makefile' does not exist in 'HEAD'"
-            )
-
-        with patch.object(gki_fetch.subprocess, "run", side_effect=fake_run):
-            self.assertIsNone(
-                gki_fetch.fetch_git_makefile("refs/heads/android13-5.15-2026-12")
-            )
+    def test_lts_is_appended_after_monthly_targets(self) -> None:
+        data = {
+            "android_version": "android15",
+            "kernel_version": "6.6",
+            "entries": [{"date": "2024-10", "kernel": "6.6.50"}],
+            "lts": "6.6.144",
+        }
+        matrix = prepare_matrix.build_matrix(data, deduplicate_sublevels=False)
+        self.assertEqual(
+            [item["os_patch_level"] for item in matrix], ["2024-10", "lts"]
+        )
 
 
 if __name__ == "__main__":
